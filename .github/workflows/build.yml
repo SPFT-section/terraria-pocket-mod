@@ -1,0 +1,91 @@
+name: Build patched Terraria bundle
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install signing tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq apksigner openjdk-21-jdk-headless
+
+      - name: Install apktool (PairIP gate + manifest patch)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/apktool.jar" \
+            https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar
+          java -jar "$RUNNER_TEMP/apktool.jar" --version
+
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Download original bundle splits (release asset input-v1)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p work/input
+          gh release download input-v1 -D work/input
+          ls -lh work/input
+
+      - name: Patch base APK (PairIP off, Play meta-data stripped)
+        run: |
+          python3 mod/scripts/patch_terraria_base.py work/input/base.apk \
+            work/base.patched.apk --apktool-jar "$RUNNER_TEMP/apktool.jar"
+          ls -lh work/base.patched.apk
+
+      - name: Verify patched dex + manifest
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("work/base.patched.apk") as z:
+              manifest = z.read("AndroidManifest.xml").decode("utf-16-le", errors="ignore")
+          assert "splits.required" not in manifest, "Play splits meta still present"
+          assert "com.android.stamp.source" not in manifest, "Play stamp meta still present"
+          print("manifest: no Play-delivery meta-data")
+          PY
+          java -jar "$RUNNER_TEMP/apktool.jar" d -f -r -q work/base.patched.apk -o work/verify-decoded
+          python3 - <<'PY'
+          from pathlib import Path
+          lic = Path("work/verify-decoded/smali/com/pairip/licensecheck/LicenseClient.smali").read_text()
+          sig = Path("work/verify-decoded/smali/com/pairip/SignatureCheck.smali").read_text()
+          def body(text, name):
+              i = text.index(f".method public static {name}")
+              return text[i:text.index(".end method", i)]
+          assert "return-void" in body(lic, "checkLicense("), "checkLicense not stubbed"
+          assert "return-void" in body(sig, "verifyIntegrity("), "verifyIntegrity not stubbed"
+          assert "const/4 v0, 0x1" in body(sig, "verifySignatureMatches("), "verifySignatureMatches not stubbed"
+          print("dex: checkLicense + verifyIntegrity stubbed, verifySignatureMatches returns true")
+          PY
+
+      - name: Assemble bundle and re-sign every split with one key
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          staging = Path("work/staging"); staging.mkdir(parents=True, exist_ok=True)
+          (staging / "base.apk").write_bytes(Path("work/base.patched.apk").read_bytes())
+          for name in ["split_config.arm64_v8a.apk", "split_config.armeabi_v7a.apk"]:
+              src = Path("work/input") / name
+              assert src.is_file(), f"missing split {name}"
+              (staging / name).write_bytes(src.read_bytes())
+          info = Path("work/input/info.json")
+          if info.is_file():
+              (staging / "info.json").write_bytes(info.read_bytes())
+          out = Path("work/staging.apkm")
+          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED) as z:
+              for p in sorted(staging.iterdir()):
+                  z.write(p, p.name)
+          print("staging bundle:", out, out.stat().st_size)
+          PY
+          python3 mod/scripts/sign_bundle.py work/staging.apkm \
+            output/Terraria-PocketMod.apkm
+          ls -lh output/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Terraria-PocketMod
+          path: output/Terraria-PocketMod.apkm
