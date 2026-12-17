@@ -13,6 +13,11 @@ Three dex patches, same proven shapes as earlier PairIP work:
    it is called from ``com.pairip.application.Application``)
 3. ``SignatureCheck.verifySignatureMatches`` -> ``return true``
 
+Plus the PairIP VM startup path is disabled (StartupLauncher.launch and
+VMRunner.invoke stubbed, PairIP Application removed from the manifest),
+because on this build the native VM program runs before the license
+checks above and is what actually shows the Play Store wall.
+
 Plus the Play-delivery meta-data is stripped from AndroidManifest.xml
 (``com.android.vending.splits.required`` et al.), so the package manager
 does not insist the splits come from Play.
@@ -42,6 +47,8 @@ from pathlib import Path
 DEX_NAME = "classes.dex"
 LICENSE_REL = "com/pairip/licensecheck/LicenseClient.smali"
 SIG_REL = "com/pairip/SignatureCheck.smali"
+STARTUP_REL = "com/pairip/StartupLauncher.smali"
+VMRUNNER_REL = "com/pairip/VMRunner.smali"
 
 PLAY_META_NAMES = [
     "com.android.vending.splits.required",
@@ -91,6 +98,50 @@ def patch_signature_check(text: str) -> str:
         ".end method",
         "verifySignatureMatches",
     )
+
+
+def patch_startup_launcher(text: str) -> str:
+    """StartupLauncher.launch() runs the PairIP VM startup program
+    (assets/rebPVNmgCw0wFmnT) from Application.<clinit>, before any of the
+    license checks above. Stubbing it stops the native VM from ever
+    starting; every caller discards invoke()'s result."""
+    return _replace_method(
+        text,
+        r"\.method public static declared-synchronized launch\(\)V\n.*?\.end method",
+        ".method public static launch()V\n"
+        "    .locals 0\n"
+        "    return-void\n"
+        ".end method",
+        "StartupLauncher.launch",
+    )
+
+
+def patch_vmrunner(text: str) -> str:
+    """VMRunner.invoke() loads a VM bytecode asset and runs it in
+    libpairipcore. All Java callers (StartupLauncher, VMRunner$1,
+    Unity HFPStatus$1) discard the result, so returning null is safe
+    and prevents any VM program (Play/signature checks) from running."""
+    return _replace_method(
+        text,
+        r"\.method public static invoke\(Ljava/lang/String;\[Ljava/lang/Object;\)Ljava/lang/Object;\n.*?\.end method",
+        ".method public static invoke(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;\n"
+        "    .locals 1\n"
+        "    const/4 v0, 0x0\n"
+        "    return-object v0\n"
+        ".end method",
+        "VMRunner.invoke",
+    )
+
+
+def strip_pairip_application(manifest_text: str) -> str:
+    """Remove android:name="com.pairip.application.Application" so the
+    PairIP Application wrapper (whose only job is PairIP init) is never
+    instantiated; the platform default Application is used instead."""
+    needle = ' android:name="com.pairip.application.Application"'
+    count = manifest_text.count(needle)
+    if count != 1:
+        raise SystemExit(f"expected one PairIP application name, found {count}")
+    return manifest_text.replace(needle, "")
 
 
 def strip_play_metas(manifest_text: str) -> tuple[str, dict[str, int]]:
@@ -143,9 +194,16 @@ def patch_base_apk(base_apk: Path, out_apk: Path, jar: str | None = None) -> Non
         sig = find_smali(decoded, SIG_REL)
         sig.write_text(patch_signature_check(sig.read_text(encoding="utf-8")),
                        encoding="utf-8")
+        startup = find_smali(decoded, STARTUP_REL)
+        startup.write_text(patch_startup_launcher(startup.read_text(encoding="utf-8")),
+                           encoding="utf-8")
+        vmr = find_smali(decoded, VMRUNNER_REL)
+        vmr.write_text(patch_vmrunner(vmr.read_text(encoding="utf-8")),
+                       encoding="utf-8")
 
         manifest = decoded / "AndroidManifest.xml"
         new_text, removed = strip_play_metas(manifest.read_text(encoding="utf-8"))
+        new_text = strip_pairip_application(new_text)
         manifest.write_text(new_text, encoding="utf-8")
         print(f"  manifest: removed Play meta-data {removed}")
 

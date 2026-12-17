@@ -71,12 +71,19 @@ def patch_base_apk(base_apk: Path, out_apk: Path, jar: str | None = None) -> Non
         sig = ptb.find_smali(decoded, ptb.SIG_REL)
         sig.write_text(ptb.patch_signature_check(sig.read_text(encoding="utf-8")),
                        encoding="utf-8")
+        startup = ptb.find_smali(decoded, ptb.STARTUP_REL)
+        startup.write_text(ptb.patch_startup_launcher(startup.read_text(encoding="utf-8")),
+                           encoding="utf-8")
+        vmr = ptb.find_smali(decoded, ptb.VMRUNNER_REL)
+        vmr.write_text(ptb.patch_vmrunner(vmr.read_text(encoding="utf-8")),
+                       encoding="utf-8")
         act = ptb.find_smali(decoded, ACTIVITY_REL)
         act.write_text(patch_activity(act.read_text(encoding="utf-8")),
                        encoding="utf-8")
 
         manifest = decoded / "AndroidManifest.xml"
         new_text, removed = ptb.strip_play_metas(manifest.read_text(encoding="utf-8"))
+        new_text = ptb.strip_pairip_application(new_text)
         manifest.write_text(new_text, encoding="utf-8")
         print(f"  manifest: removed Play meta-data {removed}")
 

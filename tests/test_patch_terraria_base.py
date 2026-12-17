@@ -81,5 +81,42 @@ class TestManifestStrip(unittest.TestCase):
             ptb.strip_play_metas("<manifest/>\n")
 
 
+STARTUP_FIXTURE = """.method public static declared-synchronized launch()V
+    .locals 3
+    invoke-static {v1, v2}, Lcom/pairip/VMRunner;->invoke(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;
+    return-void
+.end method
+"""
+
+VMRUNNER_FIXTURE = """.method public static invoke(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;
+    .locals 4
+    invoke-static {v0, v1}, Lcom/pairip/VMRunner;->executeVM([B[Ljava/lang/Object;)Ljava/lang/Object;
+    return-object v0
+.end method
+"""
+
+
+class TestVMPatches(unittest.TestCase):
+    def test_launch_stubbed(self):
+        out = ptb.patch_startup_launcher(STARTUP_FIXTURE)
+        self.assertNotIn("VMRunner;->invoke", out)
+        self.assertIn("return-void", out)
+
+    def test_invoke_returns_null(self):
+        out = ptb.patch_vmrunner(VMRUNNER_FIXTURE)
+        self.assertNotIn("executeVM", out)
+        self.assertIn("return-object v0", out)
+
+    def test_strip_pairip_application(self):
+        m = '<application android:name="com.pairip.application.Application" android:label="x">'
+        out = ptb.strip_pairip_application(m)
+        self.assertNotIn("com.pairip.application.Application", out)
+        self.assertIn('android:label="x"', out)
+
+    def test_strip_pairip_application_missing_raises(self):
+        with self.assertRaises(SystemExit):
+            ptb.strip_pairip_application("<application/>")
+
+
 if __name__ == "__main__":
     unittest.main()

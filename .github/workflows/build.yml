@@ -45,6 +45,7 @@ jobs:
               manifest = z.read("AndroidManifest.xml").decode("utf-16-le", errors="ignore")
           assert "splits.required" not in manifest, "Play splits meta still present"
           assert "com.android.stamp.source" not in manifest, "Play stamp meta still present"
+          assert "com.pairip.application.Application" not in manifest, "PairIP Application still present"
           print("manifest: no Play-delivery meta-data")
           PY
           java -jar "$RUNNER_TEMP/apktool.jar" d -f -r -q work/base.patched.apk -o work/verify-decoded
@@ -57,6 +58,8 @@ jobs:
               return text[i:text.index(".end method", i)]
           assert "return-void" in body(lic, "checkLicense("), "checkLicense not stubbed"
           assert "return-void" in body(sig, "verifyIntegrity("), "verifyIntegrity not stubbed"
+          startup = Path("work/verify-decoded/smali/com/pairip/StartupLauncher.smali").read_text()
+          assert "VMRunner;->invoke" not in body(startup, "launch("), "StartupLauncher.launch not stubbed"
           assert "const/4 v0, 0x1" in body(sig, "verifySignatureMatches("), "verifySignatureMatches not stubbed"
           print("dex: checkLicense + verifyIntegrity stubbed, verifySignatureMatches returns true")
           PY

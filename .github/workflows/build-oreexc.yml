@@ -94,6 +94,7 @@ jobs:
               manifest = z.read("AndroidManifest.xml").decode("utf-16-le", errors="ignore")
           assert "splits.required" not in manifest, "Play splits meta still present"
           assert "com.android.stamp.source" not in manifest
+          assert "com.pairip.application.Application" not in manifest, "PairIP Application still present"
           with zipfile.ZipFile("work/split64.final.apk") as z:
               assert "lib/arm64-v8a/liboreexc.so" in z.namelist(), "oreexc lib missing in arm64 split"
           print("bundle contents ok")
@@ -109,6 +110,8 @@ jobs:
               i = text.index(f".method public static {name}")
               return text[i:text.index(".end method", i)]
           assert "return-void" in body(sig, "verifyIntegrity("), "verifyIntegrity not stubbed"
+          startup = Path("work/verify-decoded/smali/com/pairip/StartupLauncher.smali").read_text()
+          assert "VMRunner;->invoke" not in body(startup, "launch("), "StartupLauncher.launch not stubbed"
           print("dex: oreexc loader + PairIP stubs present")
           PY
 
