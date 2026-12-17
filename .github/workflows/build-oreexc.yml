@@ -79,7 +79,7 @@ jobs:
           import zipfile
           with zipfile.ZipFile("work/base.final.apk") as z:
               names = z.namelist()
-                manifest = z.read("AndroidManifest.xml").decode("utf-16-le", errors="ignore")
+              manifest = z.read("AndroidManifest.xml").decode("utf-16-le", errors="ignore")
           assert "splits.required" not in manifest, "Play splits meta still present"
           assert "com.android.stamp.source" not in manifest
           assert "com.pairip.application.Application" not in manifest, "PairIP Application still present"
