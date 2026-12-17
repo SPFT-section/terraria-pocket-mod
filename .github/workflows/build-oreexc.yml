@@ -1,0 +1,141 @@
+name: Build Terraria bundle with embedded Ore Excavation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "veinminer/**"
+      - "mod/scripts/patch_oreexc.py"
+      - ".github/workflows/build-oreexc.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install signing tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq apksigner
+
+      - name: Install apktool
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/apktool.jar" \
+            https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar
+          java -jar "$RUNNER_TEMP/apktool.jar" --version
+
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Download original bundle splits (release asset input-v1)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p work/input
+          gh release download input-v1 -D work/input
+          ls -lh work/input
+
+      - name: Compile native oreexc library (arm64)
+        run: |
+          NDK=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)
+          CXX="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++"
+          echo "CXX=$CXX"
+          "$CXX" -shared -fPIC -O2 -std=c++17 -o work/liboreexc.so \
+            veinminer/oreexc.cpp -llog -ldl
+          ls -lh work/liboreexc.so
+          python3 - <<'PY'
+          import struct
+          data = open("work/liboreexc.so", "rb").read()
+          assert data[:4] == b"\x7fELF", "not an ELF"
+          machine = struct.unpack_from("<H", data, 18)[0]
+          assert machine == 0xB7, f"ELF machine {machine:#x} is not AArch64"
+          print("liboreexc.so: ELF AArch64 ok")
+          PY
+
+      - name: Compile Java bootstrap helper to classes2.dex
+        run: |
+          ANDROID_JAR=$(ls -d "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -1)
+          D8=$(ls -d "$ANDROID_HOME"/build-tools/*/d8 | sort -V | tail -1)
+          echo "jar=$ANDROID_JAR d8=$D8"
+          mkdir -p work/javac work/dexout
+          javac --release 8 -cp "$ANDROID_JAR" -d work/javac veinminer/OreexcBootstrap.java
+          "$D8" --release --output work/dexout work/javac/com/oreexc/OreexcBootstrap.class
+          ls -lh work/dexout/
+
+      - name: Patch base APK (PairIP off + oreexc loader in onCreate)
+        run: |
+          python3 mod/scripts/patch_oreexc.py work/input/base.apk \
+            work/base.patched.apk --apktool-jar "$RUNNER_TEMP/apktool.jar"
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, "mod/scripts")
+          from patch_oreexc import zip_with_extra_entries
+          zip_with_extra_entries(Path("work/base.patched.apk"), Path("work/base.final.apk"),
+                                 {"classes2.dex": Path("work/dexout/classes.dex").read_bytes()})
+          zip_with_extra_entries(Path("work/input/split_config.arm64_v8a.apk"),
+                                 Path("work/split64.final.apk"),
+                                 {"lib/arm64-v8a/liboreexc.so": Path("work/liboreexc.so").read_bytes()})
+          PY
+          ls -lh work/*.apk
+
+      - name: Verify patched bundle contents
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("work/base.final.apk") as z:
+              names = z.namelist()
+              assert "classes2.dex" in names, "helper dex missing"
+              manifest = z.read("AndroidManifest.xml").decode("utf-16-le", errors="ignore")
+          assert "splits.required" not in manifest, "Play splits meta still present"
+          assert "com.android.stamp.source" not in manifest
+          with zipfile.ZipFile("work/split64.final.apk") as z:
+              assert "lib/arm64-v8a/liboreexc.so" in z.namelist(), "oreexc lib missing in arm64 split"
+          print("bundle contents ok")
+          PY
+          java -jar "$RUNNER_TEMP/apktool.jar" d -f -r -q work/base.final.apk -o work/verify-decoded
+          python3 - <<'PY'
+          from pathlib import Path
+          act = Path("work/verify-decoded/smali/com/unity3d/player/UnityPlayerActivity.smali").read_text()
+          sig = Path("work/verify-decoded/smali/com/pairip/SignatureCheck.smali").read_text()
+          assert 'const-string v0, "oreexc"' in act, "oreexc loadLibrary call missing"
+          assert "OreexcBootstrap;->init" in act, "bootstrap init call missing"
+          def body(text, name):
+              i = text.index(f".method public static {name}")
+              return text[i:text.index(".end method", i)]
+          assert "return-void" in body(sig, "verifyIntegrity("), "verifyIntegrity not stubbed"
+          print("dex: oreexc loader + PairIP stubs present")
+          PY
+
+      - name: Assemble bundle and re-sign every split with one key
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          staging = Path("work/staging"); staging.mkdir(parents=True, exist_ok=True)
+          (staging / "base.apk").write_bytes(Path("work/base.final.apk").read_bytes())
+          (staging / "split_config.arm64_v8a.apk").write_bytes(Path("work/split64.final.apk").read_bytes())
+          (staging / "split_config.armeabi_v7a.apk").write_bytes(
+              Path("work/input/split_config.armeabi_v7a.apk").read_bytes())
+          info = Path("work/input/info.json")
+          if info.is_file():
+              (staging / "info.json").write_bytes(info.read_bytes())
+          out = Path("work/staging-oreexc.apkm")
+          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED) as z:
+              for p in sorted(staging.iterdir()):
+                  z.write(p, p.name)
+          print("staging bundle:", out, out.stat().st_size)
+          PY
+          python3 mod/scripts/sign_bundle.py work/staging-oreexc.apkm \
+            output/Terraria-OreExc.apkm
+          ls -lh output/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Terraria-OreExc
+          path: output/Terraria-OreExc.apkm
