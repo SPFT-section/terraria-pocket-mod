@@ -403,6 +403,18 @@ static void *worker(void *) {
         LOGI("libil2cpp.so not found after wait");
         return nullptr;
     }
+    // Wait until Unity itself is up (libunity loaded) and give IL2CPP
+    // runtime init time to finish on the main thread. Calling
+    // il2cpp_domain_get() during Unity's own init races and crashes
+    // at the splash screen.
+    for (int i = 0; i < 600; i++) {
+        void *unity = dlopen("libunity.so", RTLD_NOW | RTLD_NOLOAD);
+        if (unity) break;
+        if (i == 0) LOGI("waiting for libunity.so (Unity still initializing)");
+        usleep(200 * 1000);
+    }
+    LOGI("libunity present; settling 5s before any il2cpp call");
+    sleep(5);
     if (!resolve_api(handle)) return nullptr;
     LOGI("il2cpp api resolved");
 
@@ -414,6 +426,7 @@ static void *worker(void *) {
         p_thread_attach(domain);
         size_t count = 0;
         const Il2CppAssembly **assemblies = p_get_assemblies(domain, &count);
+        if (i % 20 == 0) LOGI("waiting for domain/assemblies (try %d, count=%zu)", i, count);
         if (!assemblies || count == 0) { usleep(100 * 1000); continue; }
         for (size_t a = 0; a < count; a++) {
             const Il2CppImage *img = p_assembly_image(assemblies[a]);
@@ -473,6 +486,7 @@ static void *worker(void *) {
         }
     }
 
+    LOGI("installing PickTile hook at %p (layoutReady=%d)", pickFn, (int)g_layoutReady);
     void *orig = nullptr;
     if (!install_hook(pickFn, (void *)&detour_pick_tile, &orig)) {
         LOGI("hook install failed; excavation unavailable");
@@ -484,6 +498,9 @@ static void *worker(void *) {
 }
 
 extern "C" __attribute__((constructor)) void oreexc_init() {
+    if (g_log_path.empty()) {
+        g_log_path = "/sdcard/Android/data/com.and.games505.Terraria/files/oreexc.log";
+    }
     pthread_t th;
     if (pthread_create(&th, nullptr, worker, nullptr) == 0) {
         pthread_detach(th);

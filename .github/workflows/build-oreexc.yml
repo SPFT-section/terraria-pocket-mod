@@ -45,7 +45,7 @@ jobs:
           NDK=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)
           CXX="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++"
           echo "CXX=$CXX"
-          "$CXX" -shared -fPIC -O2 -std=c++17 -o work/liboreexc.so \
+          "$CXX" -shared -fPIC -O2 -std=c++17 -static-libstdc++ -o work/liboreexc.so \
             veinminer/oreexc.cpp -llog -ldl
           ls -lh work/liboreexc.so
           python3 - <<'PY'

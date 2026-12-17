@@ -19,7 +19,16 @@ public final class OreexcBootstrap {
             if (dir == null) {
                 dir = ctx.getFilesDir();
             }
-            nativeInit(new File(dir, "oreexc.log").getAbsolutePath());
+            File log = new File(dir, "oreexc.log");
+            // Java breadcrumb first: if this line appears but no native
+            // lines follow, the crash is in native init/hook code.
+            try {
+                java.io.FileWriter fw = new java.io.FileWriter(log, true);
+                fw.write("java init ok\n");
+                fw.close();
+            } catch (Throwable ignored) {
+            }
+            nativeInit(log.getAbsolutePath());
         } catch (Throwable ignored) {
             // fail soft: excavation logging is optional
         }
