@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "21"  # javac no longer needed (helper dex removed in v4-lite); kept for apktool
 
       - name: Install signing tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq apksigner
@@ -57,16 +57,6 @@ jobs:
           print("liboreexc.so: ELF AArch64 ok")
           PY
 
-      - name: Compile Java bootstrap helper to classes2.dex
-        run: |
-          ANDROID_JAR=$(ls -d "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -1)
-          D8=$(ls -d "$ANDROID_HOME"/build-tools/*/d8 | sort -V | tail -1)
-          echo "jar=$ANDROID_JAR d8=$D8"
-          mkdir -p work/javac work/dexout
-          javac --release 8 -cp "$ANDROID_JAR" -d work/javac veinminer/OreexcBootstrap.java
-          "$D8" --release --output work/dexout work/javac/com/oreexc/OreexcBootstrap.class
-          ls -lh work/dexout/
-
       - name: Patch base APK (PairIP off + oreexc loader in onCreate)
         run: |
           python3 mod/scripts/patch_oreexc.py work/input/base.apk \
@@ -76,8 +66,7 @@ jobs:
           from pathlib import Path
           sys.path.insert(0, "mod/scripts")
           from patch_oreexc import zip_with_extra_entries
-          zip_with_extra_entries(Path("work/base.patched.apk"), Path("work/base.final.apk"),
-                                 {"classes2.dex": Path("work/dexout/classes.dex").read_bytes()})
+          zip_with_extra_entries(Path("work/base.patched.apk"), Path("work/base.final.apk"), {})
           zip_with_extra_entries(Path("work/input/split_config.arm64_v8a.apk"),
                                  Path("work/split64.final.apk"),
                                  {"lib/arm64-v8a/liboreexc.so": Path("work/liboreexc.so").read_bytes()})
@@ -90,8 +79,7 @@ jobs:
           import zipfile
           with zipfile.ZipFile("work/base.final.apk") as z:
               names = z.namelist()
-              assert "classes2.dex" in names, "helper dex missing"
-              manifest = z.read("AndroidManifest.xml").decode("utf-16-le", errors="ignore")
+                manifest = z.read("AndroidManifest.xml").decode("utf-16-le", errors="ignore")
           assert "splits.required" not in manifest, "Play splits meta still present"
           assert "com.android.stamp.source" not in manifest
           assert "com.pairip.application.Application" not in manifest, "PairIP Application still present"
@@ -105,7 +93,6 @@ jobs:
           act = Path("work/verify-decoded/smali/com/unity3d/player/UnityPlayerActivity.smali").read_text()
           sig = Path("work/verify-decoded/smali/com/pairip/SignatureCheck.smali").read_text()
           assert 'const-string v0, "oreexc"' in act, "oreexc loadLibrary call missing"
-          assert "OreexcBootstrap;->init" in act, "bootstrap init call missing"
           def body(text, name):
               i = text.index(f".method public static {name}")
               return text[i:text.index(".end method", i)]

@@ -33,7 +33,6 @@ ACTIVITY_REL = "com/unity3d/player/UnityPlayerActivity.smali"
 SNIPPET = """    :oreexc_try_start
     const-string v0, "oreexc"
     invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V
-    invoke-static {p0}, Lcom/oreexc/OreexcBootstrap;->init(Landroid/content/Context;)V
     :oreexc_try_end
     goto :oreexc_after
     :oreexc_catch

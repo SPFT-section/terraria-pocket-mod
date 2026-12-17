@@ -29,7 +29,7 @@ class TestPatchActivity(unittest.TestCase):
         out = pox.patch_activity(ACTIVITY_FIXTURE)
         self.assertIn('const-string v0, "oreexc"', out)
         self.assertIn("System;->loadLibrary", out)
-        self.assertIn("OreexcBootstrap;->init", out)
+        self.assertNotIn("OreexcBootstrap", out)
         self.assertIn(".catch Ljava/lang/Throwable;", out)
         # original first instruction survives after the snippet
         self.assertLess(out.index("oreexc_after"), out.index("const v2, 0x2"))

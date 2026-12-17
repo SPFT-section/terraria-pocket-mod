@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <queue>
 #include <string>
@@ -390,6 +391,9 @@ static void detour_pick_tile(void *player, int x, int y, int power, void *mi) {
 }
 
 static void *worker(void *) {
+    // Stay completely inert during splash/init: no dlopen, no il2cpp
+    // calls for the first 15 seconds after loadLibrary.
+    sleep(15);
     void *handle = nullptr;
     for (int i = 0; i < 1200 && !handle; i++) {
         handle = dlopen("libil2cpp.so", RTLD_NOW | RTLD_GLOBAL);
@@ -501,6 +505,12 @@ extern "C" __attribute__((constructor)) void oreexc_init() {
     if (g_log_path.empty()) {
         g_log_path = "/sdcard/Android/data/com.and.games505.Terraria/files/oreexc.log";
     }
+    // Best-effort: create the log parent dirs (game may not have run
+    // getExternalFilesDir yet). Failures are ignored.
+    mkdir("/sdcard/Android", 0755);
+    mkdir("/sdcard/Android/data", 0755);
+    mkdir("/sdcard/Android/data/com.and.games505.Terraria", 0755);
+    mkdir("/sdcard/Android/data/com.and.games505.Terraria/files", 0755);
     pthread_t th;
     if (pthread_create(&th, nullptr, worker, nullptr) == 0) {
         pthread_detach(th);
